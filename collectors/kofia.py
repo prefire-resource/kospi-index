@@ -1,4 +1,4 @@
-"""금융투자협회 freesis 수집기 — 증시자금추이 (로그인 불필요)
+"""금융투자협회 freesis 수집기 — 증시자금추이
 
 kofia_funds.csv (단위: 백만원)
   deposits   투자자예탁금
@@ -8,29 +8,85 @@ kofia_funds.csv (단위: 백만원)
   credit     신용거래융자 전체
   credit_kospi 신용거래융자 유가증권시장
 
-주의: freesis 는 사람이 보는 화면을 전제로 만들어져 있어서, 그냥 요청하면
-막힐 수 있다. 차단되면 workflow 로그에 남고 텔레그램 알림이 간다.
-그때는 브라우저 자동화(playwright)로 바꿔야 한다.
+freesis 는 브라우저로 보는 화면을 전제로 만들어져 있다. 쿠키 없이 바로
+POST 하면 JSON 대신 HTML 이 돌아온다. 그래서 메인 페이지를 먼저 열어
+세션 쿠키를 받은 뒤 요청한다. 그래도 실패하면 응답 본문 앞부분을 로그에
+남겨, 차단인지 구조 변경인지 눈으로 구분할 수 있게 한다.
 """
 from __future__ import annotations
 
 import time
 
 import pandas as pd
+import requests
 
-from .common import http_post_json, log, upsert_csv, last_date
+from .common import UA, log, upsert_csv, last_date
 
-URL = "https://freesis.kofia.or.kr/meta/getMetaDataList.do"
-REFERER = "https://freesis.kofia.or.kr/stat/main.do"
+BASE = "https://freesis.kofia.or.kr"
+URL = f"{BASE}/meta/getMetaDataList.do"
+MAIN = f"{BASE}/stat/main.do"
 OBJ_FUNDS = "STATSCU0100000060BO"    # 예탁금·미수금·반대매매
 OBJ_CREDIT = "STATSCU0100000070BO"   # 신용거래융자·대주
+
+_SESSION: requests.Session | None = None
+
+
+def _session() -> requests.Session:
+    """메인 페이지를 먼저 열어 세션 쿠키를 받아 둔다."""
+    global _SESSION
+    if _SESSION is not None:
+        return _SESSION
+    s = requests.Session()
+    s.headers.update({
+        "User-Agent": UA,
+        "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Upgrade-Insecure-Requests": "1",
+    })
+    try:
+        r = s.get(MAIN, timeout=30)
+        log.info("금투협 세션 준비: HTTP %s, 쿠키 %s, 본문 %d자",
+                 r.status_code, list(s.cookies.keys()), len(r.text))
+    except Exception as e:
+        log.warning("금투협 메인 페이지 접속 실패 (쿠키 없이 진행): %s", str(e)[:200])
+    _SESSION = s
+    return s
+
+
+def _post(payload: dict, retries: int = 3) -> dict:
+    hdr = {
+        "Accept": "application/json, text/javascript, */*; q=0.01",
+        "Content-Type": "application/json; charset=UTF-8",
+        "Origin": BASE,
+        "Referer": MAIN,
+        "X-Requested-With": "XMLHttpRequest",
+    }
+    last = None
+    for i in range(retries):
+        try:
+            r = _session().post(URL, json=payload, headers=hdr, timeout=30)
+            if r.status_code != 200:
+                raise RuntimeError(f"HTTP {r.status_code} / 본문 앞부분: "
+                                   f"{r.text[:200].replace(chr(10), ' ')}")
+            try:
+                return r.json()
+            except ValueError:
+                ct = r.headers.get("Content-Type", "?")
+                body = r.text[:300].replace("\n", " ").replace("\r", " ")
+                raise RuntimeError(f"JSON 아님 (Content-Type {ct}, {len(r.text)}자): {body}")
+        except Exception as e:
+            last = e
+            log.warning("금투협 재시도 %d/%d: %s", i + 1, retries, str(e)[:280])
+            if i < retries - 1:
+                time.sleep(2 * (i + 1))
+    raise RuntimeError(f"금투협 요청 실패: {str(last)[:300]}")
 
 
 def _query(obj: str, frm: str, to: str) -> pd.DataFrame:
     payload = {"dmSearch": {"tmpV40": "1000000", "tmpV41": "1", "tmpV6": "2", "tmpV7": "1",
                             "tmpV4": "", "tmpV11": "", "tmpV1": "RD",
                             "tmpV45": frm, "tmpV46": to, "OBJ_NM": obj}}
-    rows = http_post_json(URL, payload, headers={"Referer": REFERER}).get("ds1", [])
+    rows = _post(payload).get("ds1", [])
     if not rows:
         return pd.DataFrame()
     df = pd.DataFrame(rows)
