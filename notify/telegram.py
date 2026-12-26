@@ -69,6 +69,7 @@ def format_signal(s: dict) -> str:
     if s.get("급락매수"): flags.append("급락 매수 구간")
     comp = "\n".join(f"  · {k:<9} {v:+.1f}" for k, v in s.get("구성", {}).items())
 
+    miss = s.get("결손") or {}
     lines = [
         f"<b>KOSPI 시그널 리포트</b>  {s['기준일']}",
         f"코스피 {s['종가']:,.2f} ({sign}{s['등락률']:.2f}%)",
@@ -78,6 +79,13 @@ def format_signal(s: dict) -> str:
     ]
     if flags:
         lines.append("⚠ " + " · ".join(flags))
+    if miss:
+        lost = sum(v["비중"] for v in miss.values())
+        detail = ", ".join(f"{k} {v['지연일']}일 지연" for k, v in miss.items())
+        lines += ["",
+                  f"🚨 <b>데이터 결손 — 지표 신뢰도 낮음</b>",
+                  f"  {detail}",
+                  f"  설계 비중 {lost:.0%}가 빠진 채 계산됨. 매매 판단에 쓰지 마세요."]
     lines += [
         "",
         "<b>［Daily Position 전략］</b>  내일 종가 기준",
