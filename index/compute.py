@@ -17,7 +17,7 @@ import json
 import pandas as pd
 
 from collectors.common import DATA, load_csv, log
-from index.model import compute_index, backtest, stats
+from index.model import compute_index, backtest, stats, P as MODEL_P
 from index import model_v2
 
 COMP = ["기관수급", "외인수급", "신용부담", "증시연료", "패닉", "밸류", "환율"]
@@ -63,6 +63,21 @@ def _summary(ret, held, start):
     return o
 
 
+def _missing(idx, comp, stale_days: int = 3) -> dict:
+    """최근 값이 끊긴 구성요소와 그 설계 비중. 지표에서 자동으로 빠진 것들이다."""
+    last_date = idx.index[-1]
+    out = {}
+    for c in comp:
+        if c not in idx.columns:
+            continue
+        lv = idx[c].last_valid_index()
+        gap = None if lv is None else int((last_date - lv).days)
+        if lv is None or gap >= stale_days:
+            out[LABEL[c]] = {"지연일": gap, "마지막": None if lv is None else str(lv.date()),
+                             "비중": float(MODEL_P["weights"].get(c, 0.0))}
+    return out
+
+
 def run(today: pd.Timestamp | None = None) -> dict:
     daily = build_daily()
     idx = compute_index(daily)
@@ -104,6 +119,7 @@ def run(today: pd.Timestamp | None = None) -> dict:
                         encoding="utf-8")
 
     cur, prev = idx.iloc[-1], idx.iloc[-2]
+    missing = _missing(idx, COMP)
     cur2, prev2 = idx2.iloc[-1], idx2.iloc[-2]
     start2 = idx2["1배_Daily"].replace(0, pd.NA).dropna().index[0]
     start2 = max(start2, pd.Timestamp("2010-01-01"))
@@ -127,6 +143,7 @@ def run(today: pd.Timestamp | None = None) -> dict:
         "가드": bool(cur["가드"]),
         "급락매수": bool(cur["급락매수"]),
         "구성": {LABEL[c]: round(float(cur[c]), 1) for c in COMP if c in idx.columns and pd.notna(cur[c])},
+        "결손": missing,
         "수정판": {
             "지표": float(cur2["index"]),
             "지표변화": round(float(cur2["index"]) - float(prev2["index"]), 2),
