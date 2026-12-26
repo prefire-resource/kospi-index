@@ -55,8 +55,9 @@ def compute_index(daily, p=P):
         C["외인수급"] = 0.5 * _z(L["foreign"].rolling(20).sum() / v20, p) + 0.5 * _z(L["foreign"].rolling(65).sum() / v65, p)
     if {"credit", "deposits"} <= set(L.columns):
         cd = L["credit"] / L["deposits"]
-        C["신용부담"] = -0.5 * _z(cd, p) - 0.5 * _z(cd.pct_change(65), p)
-        C["증시연료"] = _z(L["deposits"].pct_change(65) - L["credit"].pct_change(65), p)
+        C["신용부담"] = -0.5 * _z(cd, p) - 0.5 * _z(cd.pct_change(65, fill_method=None), p)
+        C["증시연료"] = _z(L["deposits"].pct_change(65, fill_method=None)
+                           - L["credit"].pct_change(65, fill_method=None), p)
     vol_pct = rv.rolling(p["pct_win"], min_periods=p["pct_min"]).rank(pct=True)
     panic_level = ((vol_pct - p["panic_lo"]) / (p["panic_hi"] - p["panic_lo"])).clip(0, 1) * 2
     C["패닉"] = panic_level * np.tanh(-dd65 / 0.08)
