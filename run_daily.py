@@ -6,6 +6,7 @@ data/last_sent.json 에 마지막으로 발송한 기준일을 기록하고,
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 import traceback
@@ -18,6 +19,7 @@ from notify.telegram import send
 
 FAIL = []
 SENT = DATA / "last_sent.json"
+WARN = DATA / "last_warn.json"
 
 
 def step(name, fn):
@@ -27,6 +29,26 @@ def step(name, fn):
     except Exception as e:
         FAIL.append(f"{name}: {type(e).__name__} {str(e)[:150]}")
         traceback.print_exc()
+
+
+def warn_once(text: str) -> None:
+    """경고는 리포트 발송 여부와 무관하게 보낸다.
+    단 같은 날 같은 내용은 한 번만 (1차·2차 실행 중복 방지)."""
+    import datetime
+    key = hashlib.md5(text.encode("utf-8")).hexdigest()
+    today = datetime.date.today().isoformat()
+    try:
+        prev = json.loads(WARN.read_text(encoding="utf-8")) if WARN.exists() else {}
+    except Exception:
+        prev = {}
+    if prev.get("날짜") == today and prev.get("해시") == key:
+        print("같은 경고를 오늘 이미 보냄 — 생략")
+        return
+    send(text)
+    try:
+        WARN.write_text(json.dumps({"날짜": today, "해시": key}, ensure_ascii=False), encoding="utf-8")
+    except Exception as e:
+        print("경고 기록 실패:", e)
 
 
 def already_sent(date_str: str) -> bool:
@@ -71,8 +93,6 @@ if __name__ == "__main__":
 
     problems = check()
     if FAIL or problems:
-        # 1차 실행이 실패해도 2차 실행이 받쳐주므로, 같은 경고를 두 번 보내지 않는다
-        if not (sig and already_sent(sig["기준일"])):
-            send("[수집 경고]\n" + "\n".join(FAIL + problems))
+        warn_once("[수집 경고]\n" + "\n".join(FAIL + problems))
         sys.exit(1 if FAIL else 0)
     print("수집·검증 완료")
